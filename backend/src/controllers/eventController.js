@@ -28,7 +28,34 @@ exports.addProductEvent = async (req, res) => {
 
         const cleanType = String(event_type || "").trim().toUpperCase();
         const cleanLocation = String(location || "").trim();
-        const cleanOrg = String(organization || req.user?.organization || "").trim();
+        const requestedOrg = organization !== undefined && organization !== null? String(organization).trim(): "";
+        const authOrg = String(req.user?.organization || "").trim();
+        const userRole = req.user?.role || "";
+
+        // Non-ADMIN users must have an organization assigned to their account
+        if (userRole !== "ADMIN" && !authOrg) {
+            return res.status(403).json({
+                success: false,
+                message: "Your account is not assigned to an organization."
+            });
+        }
+
+        // Prevent non-ADMIN participants from spoofing another organization's name
+        if (
+            userRole !== "ADMIN" &&
+            requestedOrg &&
+            requestedOrg.toLowerCase() !== authOrg.toLowerCase()
+        ) {
+            return res.status(403).json({
+                success: false,
+                message: `Organization mismatch: authenticated account belongs to "${authOrg}".`
+            });
+        }
+
+        const cleanOrg = userRole === "ADMIN"
+            ? (requestedOrg || authOrg)
+            : authOrg;
+
         const cleanNotes = notes ? String(notes).trim() : null;
 
         if (!cleanType || !cleanLocation || !cleanOrg) {
@@ -44,8 +71,6 @@ exports.addProductEvent = async (req, res) => {
                 message: `Invalid event type. Allowed types: ${ALLOWED_EVENT_TYPES.join(", ")}`
             });
         }
-
-        const userRole = req.user?.role || "";
         const allowedForRole = ROLE_ALLOWED_EVENT_TYPES[userRole] || [];
         if (!allowedForRole.includes(cleanType)) {
             return res.status(403).json({

@@ -1,4 +1,5 @@
-require("dotenv").config();
+const path = require("path");
+require("dotenv").config({ path: path.resolve(__dirname, "../.env") });
 const express = require("express");
 const cors = require("cors");
 
@@ -19,6 +20,9 @@ const {
 
 const app = express();
 app.disable("x-powered-by");
+if (process.env.NODE_ENV === "production" || process.env.TRUST_PROXY === "true") {
+    app.set("trust proxy", 1);
+}
 app.use(securityHeaders);
 
 // Configure CORS from CORS_ORIGIN env var (supports comma-separated URLs)
@@ -125,33 +129,9 @@ app.get("/api/dashboard/stats", async (req, res) => {
         const [productRows] = await pool.query(
             "SELECT COUNT(*) AS totalProducts FROM products"
         );
-        const [trackedBatchRows] = await pool.query(
-            "SELECT COUNT(DISTINCT product_id) AS trackedBatches FROM product_events"
-        );
-        const [eventRows] = await pool.query(
-            "SELECT COUNT(*) AS totalEvents FROM product_events"
-        );
-        const [verifiedBatchRows] = await pool.query(`
-            SELECT COUNT(DISTINCT pe.product_id) AS verifiedBatches
-            FROM product_events pe
-            INNER JOIN blockchain_records br ON br.event_id = pe.id
-            WHERE br.status = 'CONFIRMED'
-              AND pe.product_id NOT IN (
-                  SELECT DISTINCT pe2.product_id
-                  FROM product_events pe2
-                  INNER JOIN blockchain_records br2 ON br2.event_id = pe2.id
-                  WHERE br2.status = 'FAILED'
-              )
-        `);
-        const [pendingTxRows] = await pool.query(
-            "SELECT COUNT(*) AS pendingTransactions FROM blockchain_records WHERE status = 'PENDING'"
-        );
-        const [confirmedTxRows] = await pool.query(
-            "SELECT COUNT(*) AS confirmedTransactions FROM blockchain_records WHERE status = 'CONFIRMED'"
-        );
 
-        // Per-event blockchain status counts for the integrity donut chart
-        const [allEventIds] = await pool.query("SELECT id FROM product_events");
+        // Per-event prioritized blockchain status counts for KPIs & integrity donut chart
+        const [allEventRows] = await pool.query("SELECT id, product_id FROM product_events");
         const [allBcRows] = await pool.query(
             `SELECT event_id, status, transaction_hash, block_height
              FROM blockchain_records
@@ -169,19 +149,71 @@ app.get("/api/dashboard/stats", async (req, res) => {
         let pendingEvents = 0;
         let failedEvents = 0;
         let unanchoredEvents = 0;
+        const batchAgg = new Map();
 
-        for (const ev of allEventIds) {
+        for (const ev of allEventRows) {
+            let b = batchAgg.get(ev.product_id);
+            if (!b) {
+                b = {
+                    totalEvents: 0,
+                    confirmed: 0,
+                    pending: 0,
+                    failed: 0,
+                    unanchored: 0
+                };
+                batchAgg.set(ev.product_id, b);
+            }
+            b.totalEvents++;
+
             const bc = latestBcByEvent.get(ev.id);
-            if (!bc || !bc.transaction_hash) {
+
+            if (!bc) {
                 unanchoredEvents++;
-            } else if (bc.status === "CONFIRMED") {
+                b.unanchored++;
+            } else if (bc.status === "CONFIRMED" && bc.transaction_hash) {
                 confirmedEvents++;
+                b.confirmed++;
             } else if (bc.status === "PENDING") {
                 pendingEvents++;
+                b.pending++;
             } else {
                 failedEvents++;
+                b.failed++;
             }
         }
+
+        const trackedBatches = batchAgg.size;
+        let verifiedBatches = 0;
+        for (const b of batchAgg.values()) {
+            if (
+                b.totalEvents > 0 &&
+                b.confirmed === b.totalEvents &&
+                b.pending === 0 &&
+                b.failed === 0 &&
+                b.unanchored === 0
+            ) {
+                verifiedBatches++;
+            }
+        }
+
+               // Count unique Cardano transactions with transaction hashes.
+        const confirmedTxHashes = new Set();
+        const pendingTxHashes = new Set();
+
+        for (const row of allBcRows) {
+            if (!row.transaction_hash) continue;
+
+            if (row.status === "CONFIRMED") {
+                confirmedTxHashes.add(row.transaction_hash);
+            } else if (row.status === "PENDING") {
+                if (!confirmedTxHashes.has(row.transaction_hash)) {
+                    pendingTxHashes.add(row.transaction_hash);
+                }
+            }
+        }
+
+        const confirmedTransactions = confirmedTxHashes.size;
+        const pendingTransactions = pendingTxHashes.size;
 
         const [recentEventRows] = await pool.query(`
             SELECT
@@ -212,7 +244,7 @@ app.get("/api/dashboard/stats", async (req, res) => {
             };
         });
 
-        const totalEvents = Number(eventRows[0].totalEvents);
+        const totalEvents = allEventRows.length;
         const anchoredPercentage = totalEvents > 0
             ? Math.round((confirmedEvents / totalEvents) * 100)
             : 0;
@@ -221,11 +253,11 @@ app.get("/api/dashboard/stats", async (req, res) => {
             success: true,
             stats: {
                 totalProducts: Number(productRows[0].totalProducts),
-                trackedBatches: Number(trackedBatchRows[0].trackedBatches),
+                trackedBatches,
                 totalEvents,
-                verifiedBatches: Number(verifiedBatchRows[0].verifiedBatches),
-                pendingTransactions: Number(pendingTxRows[0].pendingTransactions),
-                confirmedTransactions: Number(confirmedTxRows[0].confirmedTransactions),
+                verifiedBatches,
+                pendingTransactions,
+                confirmedTransactions,
                 confirmedEvents,
                 pendingEvents,
                 failedEvents,

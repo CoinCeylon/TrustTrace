@@ -43,6 +43,12 @@ function OverallBanner({ status, summary, onRefresh, refreshing }) {
     title = "Integrity Verification Failed";
     subtitle =
       "One or more records failed SHA-256 hash recomputation, hash-chain linkage, or on-chain Cardano metadata matching.";
+  } else if (status === "Partially Verified") {
+    cls = "verify-banner pending";
+    Icon = AlertCircle;
+    title = "Partially Verified";
+    subtitle =
+      "Some supply-chain events have confirmed Cardano proofs, but not all events are anchored yet.";
   }
 
   return (

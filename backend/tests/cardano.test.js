@@ -1,4 +1,5 @@
-require("dotenv").config();
+const path = require("path");
+require("dotenv").config({ path: path.resolve(__dirname, "../.env") });
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
@@ -149,6 +150,12 @@ test("Multi-address Eternl wallet UTxO selection spends wallet UTxOs and routes 
     const submitted = await assembleAndSubmitTransaction({
         unsignedTxCbor: prepared.unsignedTxCbor,
         witnessSetHex: witnessHex,
+        expectedEvent: {
+            batch_id: "CT-001",
+            event_type: "PRODUCT_INSPECTED",
+            event_hash: "c".repeat(64),
+            previous_hash: "GENESIS"
+        },
         lucidInstance: lucid
     });
 
@@ -191,7 +198,70 @@ test("prepareAnchorTransaction never spends UTxOs belonging to an unrelated wall
     );
 });
 
-test("Live Demeter Cardano Preprod provider initializes via Lucid Evolution", async () => {
+test("assembleAndSubmitTransaction rejects CBOR with mismatched event_type or previous_hash metadata", async () => {
+    const { Lucid, Emulator, generateEmulatorAccount } = await import("@lucid-evolution/lucid");
+    const acc = generateEmulatorAccount({ lovelace: 15_000_000n });
+    const emulator = new Emulator([acc]);
+    const lucid = await Lucid(emulator, "Preprod");
+    lucid.selectWallet.fromSeed(acc.seedPhrase);
+    const addr = await lucid.wallet().address();
+
+    const prepared = await prepareAnchorTransaction({
+        eventRecord: {
+            event_type: "PRODUCT_INSPECTED",
+            event_hash: "e".repeat(64),
+            previous_hash: "GENESIS",
+            event_timestamp: "2026-12-11T12:00:00.000Z",
+            hash_version: "v2"
+        },
+        productRecord: { batch_id: "CT-001" },
+        walletAddress: addr,
+        changeAddress: addr,
+        walletAddresses: [addr],
+        lucidInstance: lucid
+    });
+
+    lucid.selectWallet.fromSeed(acc.seedPhrase);
+    const witnessHex = await lucid.fromTx(prepared.unsignedTxCbor).partialSign.withWallet();
+
+    await assert.rejects(
+        () =>
+            assembleAndSubmitTransaction({
+                unsignedTxCbor: prepared.unsignedTxCbor,
+                witnessSetHex: witnessHex,
+                expectedEvent: {
+                    batch_id: "CT-001",
+                    event_type: "PRODUCT_SHIPPED",
+                    event_hash: "e".repeat(64),
+                    previous_hash: "GENESIS"
+                },
+                lucidInstance: lucid
+            }),
+        /event type does not match/
+    );
+
+    await assert.rejects(
+        () =>
+            assembleAndSubmitTransaction({
+                unsignedTxCbor: prepared.unsignedTxCbor,
+                witnessSetHex: witnessHex,
+                expectedEvent: {
+                    batch_id: "CT-001",
+                    event_type: "PRODUCT_INSPECTED",
+                    event_hash: "e".repeat(64),
+                    previous_hash: "f".repeat(64)
+                },
+                lucidInstance: lucid
+            }),
+        /previous_hash does not match/
+    );
+});
+
+test("Live Demeter Cardano Preprod provider initializes via Lucid Evolution", async (t) => {
+    if (!process.env.CARDANO_BLOCKFROST_URL || !process.env.DEMETER_API_KEY) {
+        t.skip("CARDANO_BLOCKFROST_URL / DEMETER_API_KEY not configured in environment.");
+        return;
+    }
     const lucid = await getLucidInstance();
     const params = await lucid.config().provider.getProtocolParameters();
     assert.ok(params.minFeeA > 0);

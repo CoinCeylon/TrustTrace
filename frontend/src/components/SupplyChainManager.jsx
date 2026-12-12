@@ -26,6 +26,14 @@ const EVENT_TYPES = [
   "PRODUCT_INSPECTED"
 ];
 
+const ROLE_ALLOWED_EVENT_TYPES = {
+  ADMIN: EVENT_TYPES,
+  PRODUCER: ["PRODUCT_CREATED", "PRODUCT_INSPECTED"],
+  PROCESSOR: ["PRODUCT_PROCESSED", "PRODUCT_INSPECTED"],
+  DISTRIBUTOR: ["PRODUCT_SHIPPED", "PRODUCT_INSPECTED"],
+  RETAILER: ["PRODUCT_RECEIVED", "PRODUCT_INSPECTED"]
+};
+
 function StatusBadge({ status }) {
   if (status === "CONFIRMED" || status === "Verified") {
     return (
@@ -45,6 +53,13 @@ function StatusBadge({ status }) {
     return (
       <span className="status failed">
         <AlertCircle size={14} /> Failed
+      </span>
+    );
+  }
+  if (status === "Partially Verified") {
+    return (
+      <span className="status pending">
+        <AlertCircle size={14} /> Partially Anchored
       </span>
     );
   }
@@ -85,12 +100,26 @@ function SupplyChainManager({
   const [anchoringEventId, setAnchoringEventId] = useState(null);
   const [anchorStep, setAnchorStep] = useState("");
   const [pollingTxHash, setPollingTxHash] = useState("");
+  const [checkingTxHash, setCheckingTxHash] = useState("");
+  const [syncedUserKey, setSyncedUserKey] = useState("");
 
-  useEffect(() => {
-    if (user?.organization && !organization) {
-      setOrganization(user.organization);
+  const userSyncKey = user
+    ? `${user.id || ""}:${user.organization || ""}:${user.role || ""}`
+    : "";
+
+  if (userSyncKey !== syncedUserKey) {
+    setSyncedUserKey(userSyncKey);
+
+    // Always synchronize organization, including clearing it on logout
+    setOrganization(user?.organization || "");
+
+    // Reset event type if it is not allowed for the current role
+    const allowed = ROLE_ALLOWED_EVENT_TYPES[user?.role] || EVENT_TYPES;
+
+    if (!allowed.includes(eventType)) {
+      setEventType(allowed[0]);
     }
-  }, [user, organization]);
+  }
 
   const fetchBatchDetails = useCallback(async (batchId) => {
     if (!batchId) {
@@ -214,6 +243,7 @@ function SupplyChainManager({
   };
 
   const handleCheckTxNow = async (txHash) => {
+    setCheckingTxHash(txHash);
     try {
       const res = await api.get(`/blockchain/tx/${txHash}/status`);
       if (res.data.status === "CONFIRMED") {
@@ -225,6 +255,8 @@ function SupplyChainManager({
       }
     } catch (err) {
       onNotify("error", err.response?.data?.message || "Unable to check transaction status.");
+    } finally {
+      setCheckingTxHash("");
     }
   };
 
@@ -287,7 +319,10 @@ function SupplyChainManager({
                 <label>
                   Event Type
                   <select value={eventType} onChange={(e) => setEventType(e.target.value)}>
-                    {EVENT_TYPES.map((type) => (
+                    {(user?.role && ROLE_ALLOWED_EVENT_TYPES[user.role]
+                      ? ROLE_ALLOWED_EVENT_TYPES[user.role]
+                      : EVENT_TYPES
+                    ).map((type) => (
                       <option key={type} value={type}>
                         {type}
                       </option>
@@ -417,8 +452,24 @@ function SupplyChainManager({
                               type="button"
                               className="secondary-btn"
                               onClick={() => handleCheckTxNow(evt.blockchain.transaction_hash)}
+                              disabled={checkingTxHash === evt.blockchain.transaction_hash}
                             >
-                              <RefreshCw size={13} /> Check Status
+                              <RefreshCw
+                                size={13}
+                                className={checkingTxHash === evt.blockchain.transaction_hash ? "spin" : ""}
+                              />
+                              {checkingTxHash === evt.blockchain.transaction_hash ? "Checking..." : "Check Status"}
+                            </button>
+                          )}
+                          {evt.blockchain.status === "FAILED" && (
+                            <button
+                              type="button"
+                              className="primary anchor-btn"
+                              onClick={() => handleAnchorEvent(evt.id)}
+                              disabled={anchoringEventId !== null}
+                            >
+                              <Anchor size={14} />
+                              {anchoringEventId === evt.id ? anchorStep : "Retry Anchor"}
                             </button>
                           )}
                           <a

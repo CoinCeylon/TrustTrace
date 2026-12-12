@@ -1,68 +1,97 @@
 const { pool } = require("../config/db");
 const { computeCanonicalEventHash } = require("../utils/hashing");
 
-// Get all products with real event counts and blockchain summary
+// Get all products with real event counts and prioritized per-event blockchain summary
 exports.getAllProducts = async (req, res) => {
     try {
         const [products] = await pool.query(`
-            SELECT
-                p.*,
-                u.name AS created_by_name,
-                COALESCE(ev.event_count, 0) AS event_count,
-                ev.latest_stage,
-                COALESCE(bc.confirmed_count, 0) AS confirmed_anchors,
-                COALESCE(bc.pending_count, 0) AS pending_anchors,
-                COALESCE(bc.failed_count, 0) AS failed_anchors
+            SELECT p.*, u.name AS created_by_name
             FROM products p
             LEFT JOIN users u ON p.created_by = u.id
-            LEFT JOIN (
-                SELECT
-                    pe1.product_id,
-                    COUNT(*) AS event_count,
-                    (
-                        SELECT pe2.event_type
-                        FROM product_events pe2
-                        WHERE pe2.product_id = pe1.product_id
-                        ORDER BY pe2.created_at DESC, pe2.id DESC
-                        LIMIT 1
-                    ) AS latest_stage
-                FROM product_events pe1
-                GROUP BY pe1.product_id
-            ) ev ON ev.product_id = p.id
-            LEFT JOIN (
-                SELECT
-                    pe.product_id,
-                    SUM(CASE WHEN br.status = 'CONFIRMED' THEN 1 ELSE 0 END) AS confirmed_count,
-                    SUM(CASE WHEN br.status = 'PENDING' THEN 1 ELSE 0 END) AS pending_count,
-                    SUM(CASE WHEN br.status = 'FAILED' THEN 1 ELSE 0 END) AS failed_count
-                FROM product_events pe
-                INNER JOIN blockchain_records br ON br.event_id = pe.id
-                GROUP BY pe.product_id
-            ) bc ON bc.product_id = p.id
             ORDER BY p.created_at DESC, p.id DESC
         `);
 
+        const [eventRows] = await pool.query(`
+            SELECT id, product_id, event_type
+            FROM product_events
+            ORDER BY created_at ASC, id ASC
+        `);
+
+        const [bcRows] = await pool.query(`
+            SELECT event_id, status, transaction_hash
+            FROM blockchain_records
+            ORDER BY CASE WHEN status = 'CONFIRMED' THEN 0 WHEN status = 'PENDING' THEN 1 ELSE 2 END, id DESC
+        `);
+
+        const latestBcByEvent = new Map();
+        for (const row of bcRows) {
+            if (!latestBcByEvent.has(row.event_id)) {
+                latestBcByEvent.set(
+                    row.event_id,
+                    row.status === "CONFIRMED" && !row.transaction_hash
+                        ? "FAILED"
+                        : row.status
+                );
+            }
+        }
+
+        const summaryByProduct = new Map();
+        for (const ev of eventRows) {
+            let entry = summaryByProduct.get(ev.product_id);
+            if (!entry) {
+                entry = {
+                    event_count: 0,
+                    latest_stage: null,
+                    confirmed_anchors: 0,
+                    pending_anchors: 0,
+                    failed_anchors: 0
+                };
+                summaryByProduct.set(ev.product_id, entry);
+            }
+            entry.event_count += 1;
+            entry.latest_stage = ev.event_type;
+
+            const bcStatus = latestBcByEvent.get(ev.id);
+            if (bcStatus === "CONFIRMED") {
+                entry.confirmed_anchors += 1;
+            } else if (bcStatus === "PENDING") {
+                entry.pending_anchors += 1;
+            } else if (bcStatus === "FAILED") {
+                entry.failed_anchors += 1;
+            }
+        }
+
         const enriched = products.map((p) => {
-            const confirmed = Number(p.confirmed_anchors || 0);
-            const pending = Number(p.pending_anchors || 0);
-            const failed = Number(p.failed_anchors || 0);
+            const agg = summaryByProduct.get(p.id) || {
+                event_count: 0,
+                latest_stage: null,
+                confirmed_anchors: 0,
+                pending_anchors: 0,
+                failed_anchors: 0
+            };
 
             let blockchainStatus = "Not Yet Anchored";
-            if (failed > 0) {
+
+            if (agg.failed_anchors > 0) {
                 blockchainStatus = "Verification Failed";
-            } else if (pending > 0) {
+            } else if (agg.pending_anchors > 0) {
                 blockchainStatus = "Pending";
-            } else if (confirmed > 0) {
+            } else if (
+                agg.event_count > 0 &&
+                agg.confirmed_anchors === agg.event_count
+            ) {
                 blockchainStatus = "Verified";
+            } else if (agg.confirmed_anchors > 0) {
+                blockchainStatus = "Partially Verified";
             }
 
             return {
                 ...p,
-                event_count: Number(p.event_count || 0),
-                confirmed_anchors: confirmed,
-                pending_anchors: pending,
-                failed_anchors: failed,
-                latest_stage: p.latest_stage || "REGISTERED",
+                event_count: agg.event_count,
+                confirmed_anchors: agg.confirmed_anchors,
+                pending_anchors: agg.pending_anchors,
+                failed_anchors: agg.failed_anchors,
+                latest_stage: agg.latest_stage || "REGISTERED",
                 blockchain_status: blockchainStatus
             };
         });

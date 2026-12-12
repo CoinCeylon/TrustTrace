@@ -19,6 +19,16 @@ function AuthModal({ open, onClose, initialMode = "login", onSuccess }) {
   const [role, setRole] = useState("PRODUCER");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [wasOpen, setWasOpen] = useState(open);
+
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setError("");
+      setPassword("");
+      setMode(initialMode);
+    }
+  }
 
   if (!open) return null;
 

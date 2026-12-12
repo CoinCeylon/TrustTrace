@@ -439,6 +439,30 @@ async function prepareAnchorTransaction({
     };
 }
 
+function metadatumJsonToPlainValue(node) {
+    if (node === null || node === undefined || typeof node !== "object") {
+        return node;
+    }
+    if (Object.prototype.hasOwnProperty.call(node, "string")) return node.string;
+    if (Object.prototype.hasOwnProperty.call(node, "int")) {
+        const n = Number(node.int);
+        return Number.isSafeInteger(n) ? n : String(node.int);
+    }
+    if (Object.prototype.hasOwnProperty.call(node, "bytes")) return node.bytes;
+    if (Array.isArray(node.list)) {
+        return node.list.map(metadatumJsonToPlainValue);
+    }
+    if (Array.isArray(node.map)) {
+        const out = {};
+        for (const entry of node.map) {
+            const key = String(metadatumJsonToPlainValue(entry.k));
+            out[key] = metadatumJsonToPlainValue(entry.v);
+        }
+        return out;
+    }
+    return node;
+}
+
 async function verifyUnsignedTxMetadata(unsignedTxCbor, expectedEvent) {
     const { CML } = await loadLucidModule();
     let tx;
@@ -459,13 +483,24 @@ async function verifyUnsignedTxMetadata(unsignedTxCbor, expectedEvent) {
         throw new Error(`Transaction is missing TrustTrace metadata under label ${CRYPTO_METADATA_LABEL}.`);
     }
 
-    const decoded = JSON.parse(datum.to_json());
+    const rawDecoded = JSON.parse(datum.to_json());
+    const decoded = metadatumJsonToPlainValue(rawDecoded);
+    if (decoded?.app !== "TrustTrace") {
+        throw new Error("Transaction metadata app identifier must be TrustTrace.");
+    }
     if (expectedEvent) {
         if (decoded?.hash !== expectedEvent.event_hash) {
             throw new Error("Transaction metadata hash does not match the target supply-chain event.");
         }
         if (expectedEvent.batch_id && decoded?.batch !== truncateUtf8Bytes(expectedEvent.batch_id, 64)) {
             throw new Error("Transaction metadata batch ID does not match the target product batch.");
+        }
+        if (expectedEvent.event_type && decoded?.type !== truncateUtf8Bytes(expectedEvent.event_type, 64)) {
+            throw new Error("Transaction metadata event type does not match the target supply-chain event.");
+        }
+        const expectedPrev = truncateUtf8Bytes(expectedEvent.previous_hash || "GENESIS", 64);
+        if (decoded?.prev !== expectedPrev) {
+            throw new Error("Transaction metadata previous_hash does not match the target supply-chain event.");
         }
     }
     return decoded;

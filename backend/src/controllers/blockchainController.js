@@ -1,11 +1,13 @@
 const { pool } = require("../config/db");
 const {
     verifyPreprodWallet,
+    validatePreprodAddress,
     prepareAnchorTransaction,
     assembleAndSubmitTransaction,
     inspectOnChainTransaction,
     getTxExplorerUrl
 } = require("../services/cardanoService");
+const { verifyEventIntegrity } = require("../utils/hashing");
 const { syncPendingBlockchainRecord } = require("../services/verificationService");
 
 exports.verifyWalletNetwork = async (req, res) => {
@@ -94,6 +96,30 @@ exports.prepareAnchor = async (req, res) => {
         }
 
         const row = rows[0];
+
+        if (!row.event_hash) {
+            return res.status(400).json({
+                success: false,
+                message: "Cannot anchor an event that is missing a SHA-256 event_hash."
+            });
+        }
+
+        // Refuse to anchor v2 records whose stored fields no longer match their canonical SHA-256 hash
+        const [prevRows] = await pool.query(
+            `SELECT event_hash FROM product_events
+             WHERE product_id = ? AND (created_at < ? OR (created_at = ? AND id < ?))
+             ORDER BY created_at DESC, id DESC
+             LIMIT 1`,
+            [row.product_id, row.created_at, row.created_at, row.id]
+        );
+        const expectedPrev = prevRows.length > 0 && prevRows[0].event_hash ? prevRows[0].event_hash : "GENESIS";
+        const integrity = verifyEventIntegrity(row, row.batch_id, expectedPrev);
+        if (integrity.integrityValid === false) {
+            return res.status(400).json({
+                success: false,
+                message: `Refused to anchor tampered or hash-broken event: ${integrity.reason}`
+            });
+        }
 
         // Check existing blockchain record for this event
         const [existingBc] = await pool.query(
@@ -206,6 +232,11 @@ exports.submitAnchor = async (req, res) => {
             });
         }
 
+        let validatedSignerAddress = null;
+        if (walletAddress) {
+            validatedSignerAddress = await validatePreprodAddress(walletAddress);
+        }
+
         const submitted = await assembleAndSubmitTransaction({
             unsignedTxCbor,
             witnessSetHex,
@@ -222,7 +253,7 @@ exports.submitAnchor = async (req, res) => {
                 eventRow.event_hash,
                 eventRow.previous_hash || "GENESIS",
                 submitted.txHash,
-                walletAddress || null,
+                validatedSignerAddress,
                 req.user?.id || null
             ]
         );

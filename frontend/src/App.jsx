@@ -163,6 +163,13 @@ function BlockchainStatusPill({ status }) {
       </span>
     );
   }
+  if (status === "Partially Verified") {
+    return (
+      <span className="status pending">
+        <AlertCircle size={13} /> Partially Anchored
+      </span>
+    );
+  }
   return (
     <span className="status neutral">
       <Clock size={13} /> Not anchored
@@ -262,6 +269,8 @@ function DashboardApp() {
       setRecentActivity(statsRes.data?.recentActivity || []);
       if (healthRes?.data) {
         setHealthStatus(healthRes.data);
+      } else {
+        setHealthStatus({ success: false, database: "unavailable" });
       }
     } catch (err) {
       setError("Unable to load products and statistics from the database.");
@@ -298,6 +307,16 @@ function DashboardApp() {
 
     if (!form.name.trim() || !form.origin.trim() || !form.id.trim()) {
       notify("error", "Please fill in Product name, Batch ID, and Origin.");
+      return;
+    }
+
+    if (!/^[A-Za-z0-9_-]{2,50}$/.test(form.id.trim())) {
+      notify("error", "Batch ID must be 2-50 characters (letters, numbers, hyphens, underscores).");
+      return;
+    }
+
+    if (form.quantity !== "" && (!Number.isFinite(Number(form.quantity)) || Number(form.quantity) < 0)) {
+      notify("error", "Quantity must be a non-negative number.");
       return;
     }
 
@@ -370,6 +389,10 @@ function DashboardApp() {
     if (!isAuthenticated) {
       setAuthModalOpen(true);
       notify("info", "Sign in as a Producer or Admin to register a new product batch.");
+      return;
+    }
+    if (user?.role !== "ADMIN" && user?.role !== "PRODUCER") {
+      notify("error", `Role ${user?.role || "USER"} cannot register batches. Sign in as a PRODUCER or ADMIN.`);
       return;
     }
     setRegisterModalOpen(true);
@@ -753,7 +776,13 @@ function DashboardApp() {
               {loading ? (
                 <p className="helper">Loading products...</p>
               ) : error ? (
-                <p className="helper">{error}</p>
+                <div className="wallet-alert wallet-alert-error">
+                  <AlertCircle size={16} />
+                  <span>{error}</span>
+                  <button type="button" className="secondary-btn" onClick={fetchDashboardData}>
+                    Retry
+                  </button>
+                </div>
               ) : (
                 <ProductTable
                   products={filteredProducts.slice(0, 5)}
@@ -785,7 +814,13 @@ function DashboardApp() {
               {loading ? (
                 <p className="helper">Loading products...</p>
               ) : error ? (
-                <p className="helper">{error}</p>
+                <div className="wallet-alert wallet-alert-error">
+                  <AlertCircle size={16} />
+                  <span>{error}</span>
+                  <button type="button" className="secondary-btn" onClick={fetchDashboardData}>
+                    Retry
+                  </button>
+                </div>
               ) : (
                 <ProductTable
                   products={filteredProducts}
@@ -899,21 +934,25 @@ function DashboardApp() {
                   <h2>Events per Product Batch</h2>
                 </div>
                 <div className="bar-list">
-                  {products.map((p) => {
-                    const maxEvents = Math.max(...products.map((x) => x.eventCount), 1);
-                    const pct = Math.round((p.eventCount / maxEvents) * 100);
-                    return (
-                      <div key={p.id} className="bar-row">
-                        <div className="bar-row-head">
-                          <span><strong>{p.id}</strong> · {p.name}</span>
-                          <span>{p.eventCount} events</span>
+                  {products.length === 0 ? (
+                    <p className="helper">No product batches registered yet.</p>
+                  ) : (
+                    products.map((p) => {
+                      const maxEvents = Math.max(...products.map((x) => x.eventCount), 1);
+                      const pct = Math.round((p.eventCount / maxEvents) * 100);
+                      return (
+                        <div key={p.id} className="bar-row">
+                          <div className="bar-row-head">
+                            <span><strong>{p.id}</strong> · {p.name}</span>
+                            <span>{p.eventCount} events</span>
+                          </div>
+                          <div className="bar-track">
+                            <div className="bar-fill" style={{ width: `${Math.max(pct, 6)}%` }} />
+                          </div>
                         </div>
-                        <div className="bar-track">
-                          <div className="bar-fill" style={{ width: `${Math.max(pct, 6)}%` }} />
-                        </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })
+                  )}
                 </div>
               </div>
             </div>
@@ -1026,7 +1065,13 @@ function DashboardApp() {
                 </div>
                 <div>
                   <span className="detail-label">Database Status</span>
-                  <strong>{healthStatus?.database === "connected" ? "TiDB Cloud Connected" : "Checking..."}</strong>
+                  <strong>
+                    {healthStatus === null
+                      ? "Checking..."
+                      : healthStatus.database === "connected"
+                      ? "TiDB Cloud Connected"
+                      : "Unavailable / Disconnected"}
+                  </strong>
                 </div>
                 <div>
                   <span className="detail-label">Cardano Network</span>

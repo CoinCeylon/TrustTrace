@@ -46,6 +46,9 @@ function ProductQrCard({ batchId, productName }) {
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
     };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+    };
     img.src = url;
   };
 

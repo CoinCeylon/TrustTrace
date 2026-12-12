@@ -1,16 +1,64 @@
-# React + Vite
+# TrustTrace Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React + Vite web client for **TrustTrace**, providing the supply-chain operations dashboard, Eternl (CIP-30) Cardano Preprod wallet connector, QR code exporter, and public product provenance verification pages (`/verify/:batchId`).
 
-Currently, two official plugins are available:
+## Prerequisites
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Node.js 20+**
+- Running TrustTrace backend API (local `http://localhost:5000/api` or deployed Render URL)
+- **Eternl** browser extension configured for **Cardano Preprod** (required only for signing blockchain anchor transactions; public QR verification requires no wallet or login)
 
-## React Compiler
+## Installation
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+```bash
+cd frontend
+npm install
+```
 
-## Expanding the Oxlint configuration
+## Backend API & Environment Configuration
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+Copy the environment template:
+
+```bash
+cp .env.example .env
+```
+
+Variables in `frontend/.env.example`:
+
+- `VITE_API_URL` — Base URL of the TrustTrace backend REST API (default local: `http://localhost:5000/api`). For deployed environments, point this to your live HTTPS backend URL (e.g., `https://trusttrace-api.onrender.com/api`).
+- `VITE_CARDANO_NETWORK` — Expected network label (`Preprod`).
+- `VITE_CARDANO_EXPLORER_URL` — Base explorer URL (`https://preprod.cardanoscan.io`).
+
+> **Security Note:** Never place backend secrets (`DEMETER_API_KEY`, `DB_PASSWORD`, `JWT_SECRET`) in `VITE_*` environment variables, as Vite embeds `VITE_*` values into public client bundles.
+
+## Development
+
+```bash
+npm run dev
+```
+
+Starts the Vite development server (default `http://localhost:5173`).
+
+## Linting & Production Build
+
+Run Oxlint:
+
+```bash
+npm run lint
+```
+
+Build optimized static assets (`dist/`):
+
+```bash
+npm run build
+```
+
+Preview the production bundle locally:
+
+```bash
+npm run preview
+```
+
+## Public QR Routing Deployment Notes
+
+Customer-facing QR verification links resolve to `/verify/:batchId` (for example `/verify/CT-001`). Both [vercel.json](vercel.json) and [public/_redirects](public/_redirects) are preconfigured so static hosting platforms rewrite client routes cleanly to `index.html`.

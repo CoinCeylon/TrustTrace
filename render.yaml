@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: trusttrace-api
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "5000"
+      - key: NODE_ENV
+        value: production
+      - key: CARDANO_NETWORK
+        value: Preprod
+      - key: CARDANO_BLOCKFROST_URL
+        value: https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0
+      - key: CARDANO_EXPLORER_BASE_URL
+        value: https://preprod.cardanoscan.io
+      - key: CORS_ORIGIN
+        sync: false
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: "4000"
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_NAME
+        value: trusttrace
+      - key: DB_SSL_CA_BASE64
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DEMETER_API_KEY
+        sync: false

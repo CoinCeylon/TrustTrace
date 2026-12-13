@@ -8,7 +8,11 @@ const {
     getTxExplorerUrl
 } = require("../services/cardanoService");
 const { verifyEventIntegrity } = require("../utils/hashing");
-const { syncPendingBlockchainRecord } = require("../services/verificationService");
+const {
+    hasBlockchainTxStateColumn,
+    syncPendingBlockchainRecord
+} = require("../services/verificationService");
+const { canAccessOrganization } = require("../middleware/organization");
 
 exports.verifyWalletNetwork = async (req, res) => {
     try {
@@ -80,7 +84,8 @@ exports.prepareAnchor = async (req, res) => {
         }
 
         const [rows] = await pool.query(
-            `SELECT pe.*, p.batch_id, p.product_name, p.origin
+            `SELECT pe.*, p.batch_id, p.product_name, p.origin,
+                    COALESCE(p.current_custody_org_id, p.organization_id) AS effective_custody_org_id
              FROM product_events pe
              INNER JOIN products p ON pe.product_id = p.id
              WHERE pe.id = ?
@@ -96,6 +101,12 @@ exports.prepareAnchor = async (req, res) => {
         }
 
         const row = rows[0];
+        if (!canAccessOrganization(req.organizationContext, row.effective_custody_org_id)) {
+            return res.status(403).json({
+                success: false,
+                message: "You cannot anchor events for a product held by another organization."
+            });
+        }
 
         if (!row.event_hash) {
             return res.status(400).json({
@@ -197,7 +208,8 @@ exports.submitAnchor = async (req, res) => {
         await connection.beginTransaction();
 
         const [rows] = await connection.query(
-            `SELECT pe.*, p.batch_id
+            `SELECT pe.*, p.batch_id,
+                    COALESCE(p.current_custody_org_id, p.organization_id) AS effective_custody_org_id
              FROM product_events pe
              INNER JOIN products p ON pe.product_id = p.id
              WHERE pe.id = ?
@@ -214,6 +226,13 @@ exports.submitAnchor = async (req, res) => {
         }
 
         const eventRow = rows[0];
+        if (!canAccessOrganization(req.organizationContext, eventRow.effective_custody_org_id)) {
+            await connection.rollback();
+            return res.status(403).json({
+                success: false,
+                message: "You cannot anchor events for a product held by another organization."
+            });
+        }
 
         const [existingBc] = await connection.query(
             `SELECT * FROM blockchain_records
@@ -243,20 +262,38 @@ exports.submitAnchor = async (req, res) => {
             expectedEvent: eventRow
         });
 
-        await connection.query(
-            `INSERT INTO blockchain_records
-             (product_id, event_id, data_hash, previous_hash, transaction_hash, network, metadata_label, signer_address, status, submitted_by)
-             VALUES (?, ?, ?, ?, ?, 'Cardano Preprod', 4820, ?, 'PENDING', ?)`,
-            [
-                eventRow.product_id,
-                eventRow.id,
-                eventRow.event_hash,
-                eventRow.previous_hash || "GENESIS",
-                submitted.txHash,
-                validatedSignerAddress,
-                req.user?.id || null
-            ]
-        );
+        const includeTxState = await hasBlockchainTxStateColumn(connection);
+        if (includeTxState) {
+            await connection.query(
+                `INSERT INTO blockchain_records
+                 (product_id, event_id, data_hash, previous_hash, transaction_hash, network, metadata_label, signer_address, status, tx_state, submitted_by)
+                 VALUES (?, ?, ?, ?, ?, 'Cardano Preprod', 4820, ?, 'PENDING', 'PENDING_CONFIRMATION', ?)`,
+                [
+                    eventRow.product_id,
+                    eventRow.id,
+                    eventRow.event_hash,
+                    eventRow.previous_hash || "GENESIS",
+                    submitted.txHash,
+                    validatedSignerAddress,
+                    req.user?.id || null
+                ]
+            );
+        } else {
+            await connection.query(
+                `INSERT INTO blockchain_records
+                 (product_id, event_id, data_hash, previous_hash, transaction_hash, network, metadata_label, signer_address, status, submitted_by)
+                 VALUES (?, ?, ?, ?, ?, 'Cardano Preprod', 4820, ?, 'PENDING', ?)`,
+                [
+                    eventRow.product_id,
+                    eventRow.id,
+                    eventRow.event_hash,
+                    eventRow.previous_hash || "GENESIS",
+                    submitted.txHash,
+                    validatedSignerAddress,
+                    req.user?.id || null
+                ]
+            );
+        }
 
         await connection.commit();
 
@@ -297,16 +334,31 @@ exports.getTransactionStatus = async (req, res) => {
         const onChain = await inspectOnChainTransaction(txHash);
 
         if (onChain.found && onChain.status === "CONFIRMED") {
-            await pool.query(
-                `UPDATE blockchain_records
-                 SET status = 'CONFIRMED',
-                     block_hash = ?,
-                     block_height = ?,
-                     slot = ?,
-                     confirmed_at = COALESCE(confirmed_at, CURRENT_TIMESTAMP)
-                 WHERE transaction_hash = ?`,
-                [onChain.blockHash, onChain.blockHeight, onChain.slot, txHash]
-            );
+            const includeTxState = await hasBlockchainTxStateColumn(pool);
+            if (includeTxState) {
+                await pool.query(
+                    `UPDATE blockchain_records
+                     SET status = 'CONFIRMED',
+                         tx_state = 'CONFIRMED',
+                         block_hash = ?,
+                         block_height = ?,
+                         slot = ?,
+                         confirmed_at = COALESCE(confirmed_at, CURRENT_TIMESTAMP)
+                     WHERE transaction_hash = ?`,
+                    [onChain.blockHash, onChain.blockHeight, onChain.slot, txHash]
+                );
+            } else {
+                await pool.query(
+                    `UPDATE blockchain_records
+                     SET status = 'CONFIRMED',
+                         block_hash = ?,
+                         block_height = ?,
+                         slot = ?,
+                         confirmed_at = COALESCE(confirmed_at, CURRENT_TIMESTAMP)
+                     WHERE transaction_hash = ?`,
+                    [onChain.blockHash, onChain.blockHeight, onChain.slot, txHash]
+                );
+            }
         }
 
         return res.json({

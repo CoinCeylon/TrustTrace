@@ -114,6 +114,21 @@ exports.getAllProducts = async (req, res) => {
 exports.createProduct = async (req, res) => {
     const connection = await pool.getConnection();
     try {
+        const organizationContext = req.organizationContext;
+        if (
+            !organizationContext ||
+            !organizationContext.hasOrganization ||
+            !organizationContext.hasActiveOrganization ||
+            !organizationContext.hasActiveMembership ||
+            !Number.isInteger(organizationContext.organizationId) ||
+            organizationContext.organizationId <= 0
+        ) {
+            return res.status(403).json({
+                success: false,
+                message: "Active organization membership is required."
+            });
+        }
+
         const {
             batch_id,
             product_name,
@@ -153,11 +168,13 @@ exports.createProduct = async (req, res) => {
         }
 
         await connection.beginTransaction();
+        const organizationId = organizationContext.organizationId;
 
         const [result] = await connection.query(
             `INSERT INTO products
-             (batch_id, product_name, origin, description, quantity, unit, created_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+             (batch_id, product_name, origin, description, quantity, unit, created_by,
+              organization_id, current_custody_org_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 cleanBatchId,
                 cleanName.slice(0, 150),
@@ -165,7 +182,9 @@ exports.createProduct = async (req, res) => {
                 description ? String(description).trim() : null,
                 parsedQty,
                 unit ? String(unit).trim().slice(0, 30) : null,
-                req.user?.id || null
+                req.user?.id || null,
+                organizationId,
+                organizationId
             ]
         );
 

@@ -2,22 +2,78 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const { pool } = require("../config/db");
 const { getJwtSecret } = require("../middleware/auth");
+const { loadOrganizationContext } = require("../middleware/organization");
 
 const PUBLIC_REGISTER_ROLES = ["PRODUCER", "PROCESSOR", "DISTRIBUTOR", "RETAILER"];
 
 function signUserToken(user) {
+    const claims = {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        organization: user.organization
+    };
+
+    if (Number.isInteger(user.organization_id) && user.organization_id > 0) {
+        claims.organization_id = user.organization_id;
+    }
+    if (typeof user.organization_member_role === "string" && user.organization_member_role) {
+        claims.organization_member_role = user.organization_member_role;
+    }
+
     return jwt.sign(
-        {
-            id: user.id,
-            email: user.email,
-            name: user.name,
-            role: user.role,
-            organization: user.organization
-        },
+        claims,
         getJwtSecret(),
         { expiresIn: process.env.JWT_EXPIRES_IN || "7d" }
     );
 }
+
+async function getSafeOrganizationClaims(userId) {
+    try {
+        const context = await loadOrganizationContext(pool, userId);
+        if (!context) return {};
+
+        if (context.isPlatformAdmin) {
+            return {
+                ...(context.organizationId ? { organization_id: context.organizationId } : {}),
+                ...(context.membershipRole ? { organization_member_role: context.membershipRole } : {})
+            };
+        }
+
+        if (
+            context.hasOrganization &&
+            context.hasActiveOrganization &&
+            context.hasActiveMembership
+        ) {
+            return {
+                organization_id: context.organizationId,
+                organization_member_role: context.membershipRole || context.role
+            };
+        }
+
+        return {};
+    } catch (error) {
+        if (
+            error.code === "ER_BAD_FIELD_ERROR" ||
+            error.code === "ER_NO_SUCH_TABLE" ||
+            /unhandled sql query/i.test(error.message || "")
+        ) {
+            return {};
+        }
+        throw error;
+    }
+}
+
+async function addSafeOrganizationFields(user) {
+    const organizationClaims = await getSafeOrganizationClaims(user.id);
+    return {
+        ...user,
+        ...organizationClaims
+    };
+}
+
+exports.signUserToken = signUserToken;
 
 exports.register = async (req, res) => {
     try {
@@ -76,13 +132,14 @@ exports.register = async (req, res) => {
             organization: String(organization).trim()
         };
 
-        const token = signUserToken(user);
+        const safeUser = await addSafeOrganizationFields(user);
+        const token = signUserToken(safeUser);
 
         return res.status(201).json({
             success: true,
             message: "Account registered successfully.",
             token,
-            user
+            user: safeUser
         });
     } catch (error) {
         if (error.code === "ER_DUP_ENTRY") {
@@ -142,13 +199,14 @@ exports.login = async (req, res) => {
             wallet_address: userRow.wallet_address
         };
 
-        const token = signUserToken(user);
+        const safeUser = await addSafeOrganizationFields(user);
+        const token = signUserToken(safeUser);
 
         return res.json({
             success: true,
             message: "Signed in successfully.",
             token,
-            user
+            user: safeUser
         });
     } catch (error) {
         console.error("Login error:", error);
@@ -174,9 +232,16 @@ exports.me = async (req, res) => {
             });
         }
 
+        const baseUser = rows[0];
+        const organizationClaims = await getSafeOrganizationClaims(baseUser.id);
+        const safeUser = {
+            ...baseUser,
+            ...organizationClaims
+        };
+
         return res.json({
             success: true,
-            user: rows[0]
+            user: safeUser
         });
     } catch (error) {
         console.error("Get profile error:", error);

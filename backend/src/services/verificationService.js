@@ -2,6 +2,17 @@ const { pool } = require("../config/db");
 const { verifyEventIntegrity } = require("../utils/hashing");
 const { inspectOnChainTransaction, getTxExplorerUrl } = require("./cardanoService");
 
+async function hasBlockchainTxStateColumn(queryable = pool) {
+    const [rows] = await queryable.query(
+        `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME = 'blockchain_records'
+           AND COLUMN_NAME = 'tx_state'
+         LIMIT 1`
+    );
+    return rows.length > 0;
+}
+
 async function syncPendingBlockchainRecord(bcRecord) {
     if (!bcRecord || !bcRecord.transaction_hash || bcRecord.status !== "PENDING") {
         return { bcRecord, onChain: null };
@@ -10,21 +21,37 @@ async function syncPendingBlockchainRecord(bcRecord) {
     try {
         const onChain = await inspectOnChainTransaction(bcRecord.transaction_hash);
         if (onChain.found && onChain.status === "CONFIRMED") {
-            await pool.query(
-                `UPDATE blockchain_records
-                 SET status = 'CONFIRMED',
-                     block_hash = ?,
-                     block_height = ?,
-                     slot = ?,
-                     confirmed_at = COALESCE(confirmed_at, CURRENT_TIMESTAMP)
-                 WHERE id = ?`,
-                [onChain.blockHash, onChain.blockHeight, onChain.slot, bcRecord.id]
-            );
+            const includeTxState = await hasBlockchainTxStateColumn(pool);
+            if (includeTxState) {
+                await pool.query(
+                    `UPDATE blockchain_records
+                     SET status = 'CONFIRMED',
+                         tx_state = 'CONFIRMED',
+                         block_hash = ?,
+                         block_height = ?,
+                         slot = ?,
+                         confirmed_at = COALESCE(confirmed_at, CURRENT_TIMESTAMP)
+                     WHERE id = ?`,
+                    [onChain.blockHash, onChain.blockHeight, onChain.slot, bcRecord.id]
+                );
+            } else {
+                await pool.query(
+                    `UPDATE blockchain_records
+                     SET status = 'CONFIRMED',
+                         block_hash = ?,
+                         block_height = ?,
+                         slot = ?,
+                         confirmed_at = COALESCE(confirmed_at, CURRENT_TIMESTAMP)
+                     WHERE id = ?`,
+                    [onChain.blockHash, onChain.blockHeight, onChain.slot, bcRecord.id]
+                );
+            }
 
             return {
                 bcRecord: {
                     ...bcRecord,
                     status: "CONFIRMED",
+                    ...(includeTxState ? { tx_state: "CONFIRMED" } : {}),
                     block_hash: onChain.blockHash,
                     block_height: onChain.blockHeight,
                     slot: onChain.slot
@@ -269,6 +296,7 @@ async function verifyProductProvenance(batchId, { checkOnChain = true } = {}) {
 }
 
 module.exports = {
+    hasBlockchainTxStateColumn,
     syncPendingBlockchainRecord,
     verifyProductProvenance
 };

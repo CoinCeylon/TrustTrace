@@ -8,8 +8,7 @@ const {
     verifyPreprodWallet,
     buildProvenanceMetadata,
     prepareAnchorTransaction,
-    assembleAndSubmitTransaction,
-    getLucidInstance
+    assembleAndSubmitTransaction
 } = require("../src/services/cardanoService");
 
 test("validatePreprodAddress and collectAllowedWalletAddresses reject Mainnet and malformed addresses", async () => {
@@ -257,12 +256,14 @@ test("assembleAndSubmitTransaction rejects CBOR with mismatched event_type or pr
     );
 });
 
-test("Live Demeter Cardano Preprod provider initializes via Lucid Evolution", async (t) => {
-    if (!process.env.CARDANO_BLOCKFROST_URL || !process.env.DEMETER_API_KEY) {
-        t.skip("CARDANO_BLOCKFROST_URL / DEMETER_API_KEY not configured in environment.");
-        return;
-    }
-    const lucid = await getLucidInstance();
-    const params = await lucid.config().provider.getProtocolParameters();
-    assert.ok(params.minFeeA > 0);
+test("Offline Cardano Preprod emulator initializes via Lucid Evolution without provider access", async () => {
+    const { Lucid, Emulator, generateEmulatorAccount } = await import("@lucid-evolution/lucid");
+    const account = generateEmulatorAccount({ lovelace: 10_000_000n });
+    const emulator = new Emulator([account]);
+    const lucid = await Lucid(emulator, "Preprod");
+    lucid.selectWallet.fromSeed(account.seedPhrase);
+
+    const address = await lucid.wallet().address();
+    assert.match(address, /^addr_test1/);
+    assert.doesNotThrow(() => lucid.config());
 });

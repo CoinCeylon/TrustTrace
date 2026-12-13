@@ -10,6 +10,7 @@ process.env.DEMETER_API_KEY = process.env.DEMETER_API_KEY || "offline-mock-demet
 
 const { pool } = require("../src/config/db");
 const { computeCanonicalEventHash } = require("../src/utils/hashing");
+const { hasBlockchainTxStateColumn } = require("../src/services/verificationService");
 
 // Build an isolated in-memory state + SQL query router before loading server.js routes
 const state = {
@@ -17,6 +18,7 @@ const state = {
     nextProductId: 1,
     nextEventId: 1,
     nextBcId: 1,
+    hasTxStateColumn: false,
     users: [],
     products: [],
     productEvents: [],
@@ -28,6 +30,7 @@ function resetState() {
     state.nextProductId = 1;
     state.nextEventId = 1;
     state.nextBcId = 1;
+    state.hasTxStateColumn = false;
     state.users = [];
     state.products = [];
     state.productEvents = [];
@@ -250,8 +253,29 @@ async function mockQuery(sql, params = []) {
         return [rows];
     }
 
+    if (/FROM INFORMATION_SCHEMA\.COLUMNS\b/i.test(clean) && /blockchain_records/i.test(clean) && /tx_state/i.test(clean)) {
+        return [state.hasTxStateColumn ? [{ 1: 1 }] : []];
+    }
+
+    if (/^UPDATE blockchain_records SET status = 'CONFIRMED'/i.test(clean)) {
+        const hasTxStateUpdate = /tx_state = 'CONFIRMED'/i.test(clean);
+        const [blockHash, blockHeight, slot, idOrTx] = params;
+        for (const r of state.blockchainRecords) {
+            if (/WHERE id = \?/i.test(clean) ? r.id === Number(idOrTx) : r.transaction_hash === idOrTx) {
+                r.status = "CONFIRMED";
+                if (hasTxStateUpdate) r.tx_state = "CONFIRMED";
+                r.block_hash = blockHash;
+                r.block_height = blockHeight;
+                r.slot = slot;
+            }
+        }
+        return [{ affectedRows: 1 }];
+    }
+
     if (/^INSERT INTO blockchain_records\b/i.test(clean)) {
-        const [product_id, event_id, data_hash, previous_hash, transaction_hash, signer_address, submitted_by] = params;
+        const hasTxStateInsert = /\btx_state\b/i.test(clean);
+        const [product_id, event_id, data_hash, previous_hash, transaction_hash, signer_address] = params;
+        const submitted_by = hasTxStateInsert ? params[7] : params[6];
         const row = {
             id: state.nextBcId++,
             product_id,
@@ -263,6 +287,7 @@ async function mockQuery(sql, params = []) {
             metadata_label: 4820,
             signer_address,
             status: "PENDING",
+            ...(hasTxStateInsert ? { tx_state: params[6] } : {}),
             block_hash: null,
             block_height: null,
             slot: null,
@@ -291,6 +316,18 @@ const { app } = require("../src/server");
 
 let server;
 let baseUrl;
+
+test("tx_state schema lookup propagates database errors", async () => {
+    const databaseError = new Error("offline database failure");
+    await assert.rejects(
+        () => hasBlockchainTxStateColumn({
+            async query() {
+                throw databaseError;
+            }
+        }),
+        (error) => error === databaseError
+    );
+});
 
 test.before(async () => {
     await new Promise((resolve) => {
@@ -792,6 +829,64 @@ test("Offline API: dashboard verifiedBatches and transaction counts across parti
         assert.equal(stats.failedEvents, 0);
         assert.equal(stats.confirmedTransactions, 2);
         assert.equal(stats.pendingTransactions, 2);
+    } finally {
+        global.fetch = origFetch;
+    }
+});
+
+test("Offline API: blockchain tx confirmation updates tx_state when Phase 3 column exists and stays compatible without it", async () => {
+    const origFetch = global.fetch;
+    const txHash = "9".repeat(64);
+    global.fetch = async (url, opts) => {
+        const u = String(url);
+        if (u.includes("cardano-preprod.example.invalid/api/v0/txs/") && u.endsWith("/metadata")) {
+            return new Response(JSON.stringify([{ label: "4820", json_metadata: { app: "TrustTrace" } }]), {
+                status: 200,
+                headers: { "Content-Type": "application/json" }
+            });
+        }
+        if (u.includes("cardano-preprod.example.invalid/api/v0/txs/")) {
+            return new Response(
+                JSON.stringify({ block: "blk_abc", block_height: 5518000, slot: 141330000, block_time: 1765500000 }),
+                { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+        }
+        return origFetch(url, opts);
+    };
+
+    try {
+        // 1. Pre-Phase-3 schema (tx_state absent)
+        resetState();
+        state.hasTxStateColumn = false;
+        state.blockchainRecords.push({
+            id: 1,
+            product_id: 1,
+            event_id: 1,
+            transaction_hash: txHash,
+            status: "PENDING"
+        });
+
+        const preRes = await origFetch(`${baseUrl}/api/blockchain/tx/${txHash}/status`).then((r) => r.json());
+        assert.equal(preRes.status, "CONFIRMED");
+        assert.equal(state.blockchainRecords[0].status, "CONFIRMED");
+        assert.equal(state.blockchainRecords[0].tx_state, undefined);
+
+        // 2. Post-Phase-3 schema (tx_state present)
+        resetState();
+        state.hasTxStateColumn = true;
+        state.blockchainRecords.push({
+            id: 2,
+            product_id: 1,
+            event_id: 1,
+            transaction_hash: txHash,
+            status: "PENDING",
+            tx_state: "PENDING_CONFIRMATION"
+        });
+
+        const postRes = await origFetch(`${baseUrl}/api/blockchain/tx/${txHash}/status`).then((r) => r.json());
+        assert.equal(postRes.status, "CONFIRMED");
+        assert.equal(state.blockchainRecords[0].status, "CONFIRMED");
+        assert.equal(state.blockchainRecords[0].tx_state, "CONFIRMED");
     } finally {
         global.fetch = origFetch;
     }

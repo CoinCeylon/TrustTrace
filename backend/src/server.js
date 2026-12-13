@@ -9,6 +9,8 @@ const productRoutes = require("./routes/productRoutes");
 const eventRoutes = require("./routes/eventRoutes");
 const authRoutes = require("./routes/authRoutes");
 const blockchainRoutes = require("./routes/blockchainRoutes");
+const organizationRoutes = require("./routes/organizationRoutes");
+const custodyTransferRoutes = require("./routes/custodyTransferRoutes");
 const { verifyProductProvenance, syncPendingBlockchainRecord } = require("./services/verificationService");
 const { getTxExplorerUrl } = require("./services/cardanoService");
 const {
@@ -63,6 +65,8 @@ app.use("/api/auth", authLimiter, authRoutes);
 app.use("/api/products", productRoutes);
 app.use("/api/products", eventRoutes);
 app.use("/api/blockchain", blockchainRoutes);
+app.use("/api/organizations", organizationRoutes);
+app.use("/api/custody-transfers", custodyTransferRoutes);
 
 app.get("/", (req, res) => {
     res.json({

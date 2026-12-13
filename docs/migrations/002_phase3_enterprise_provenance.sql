@@ -1,14 +1,21 @@
 -- ============================================================================
 -- TrustTrace Phase 3 Non-Destructive Enterprise Provenance Migration
+-- *** REFERENCE SQL ONLY — DO NOT EXECUTE DIRECTLY ***
+--
+-- EXECUTABLE SOURCE OF TRUTH:
+--   backend/src/config/migratePhase3.js
+--   (Run via `--isolated-local --target-db <name> --confirm-isolated-migration`
+--    for local testing, or authorized Node execution for live TiDB.)
+--
 -- Target Database: trusttrace (TiDB v8.5.3-serverless / MySQL 8-compatible)
 --
 -- SAFETY GUARANTEES:
 -- 1. Zero DROP TABLE, TRUNCATE, or DELETE statements.
 -- 2. Preserves all existing products (CT-001, TE-004), product_events (v1-legacy & v2),
---    blockchain_records (both CONFIRMED Cardano Preprod transactions), and users.
+--    blockchain_records (all CONFIRMED Cardano Preprod transactions), and users.
 -- 3. Every ALTER TABLE statement is single-operation for TiDB v8.5.3 compatibility
 --    and guarded by INFORMATION_SCHEMA checks inside migratePhase3.js.
--- 4. Database selection is validated against DB_NAME by migratePhase3.js.
+-- 4. Database selection and base-schema preconditions are validated by migratePhase3.js.
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
@@ -30,7 +37,7 @@ CREATE TABLE IF NOT EXISTS organizations (
     INDEX idx_organizations_type (org_type),
     INDEX idx_organizations_status (status),
     CONSTRAINT fk_organizations_created_by FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE IF NOT EXISTS organization_members (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -43,7 +50,7 @@ CREATE TABLE IF NOT EXISTS organization_members (
     INDEX idx_org_members_user (user_id),
     CONSTRAINT fk_org_members_org FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
     CONSTRAINT fk_org_members_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE IF NOT EXISTS custody_transfers (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -64,13 +71,13 @@ CREATE TABLE IF NOT EXISTS custody_transfers (
     INDEX idx_custody_to_org (to_organization_id, status),
     INDEX idx_custody_from_org (from_organization_id, status),
     CONSTRAINT fk_custody_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
-    CONSTRAINT fk_custody_from_org FOREIGN KEY (from_organization_id) REFERENCES organizations(id) ON DELETE SET NULL,
-    CONSTRAINT fk_custody_to_org FOREIGN KEY (to_organization_id) REFERENCES organizations(id) ON DELETE CASCADE,
+    CONSTRAINT fk_custody_from_org FOREIGN KEY (from_organization_id) REFERENCES organizations(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_custody_to_org FOREIGN KEY (to_organization_id) REFERENCES organizations(id) ON DELETE RESTRICT,
     CONSTRAINT fk_custody_from_user FOREIGN KEY (from_user_id) REFERENCES users(id) ON DELETE SET NULL,
     CONSTRAINT fk_custody_to_user FOREIGN KEY (to_user_id) REFERENCES users(id) ON DELETE SET NULL,
     CONSTRAINT fk_custody_init_event FOREIGN KEY (initiated_event_id) REFERENCES product_events(id) ON DELETE SET NULL,
     CONSTRAINT fk_custody_accept_event FOREIGN KEY (accepted_event_id) REFERENCES product_events(id) ON DELETE SET NULL
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE IF NOT EXISTS notifications (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -88,7 +95,7 @@ CREATE TABLE IF NOT EXISTS notifications (
     INDEX idx_notifications_org_read (organization_id, is_read, created_at),
     CONSTRAINT fk_notifications_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     CONSTRAINT fk_notifications_org FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE IF NOT EXISTS audit_logs (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -109,6 +116,20 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     INDEX idx_audit_user (user_id),
     CONSTRAINT fk_audit_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
     CONSTRAINT fk_audit_org FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS audit_chain_state (
+    chain_id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+    last_entry_hash VARCHAR(64) NOT NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT chk_audit_chain_singleton CHECK (chain_id = 1)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- Seed the singleton chain head at the latest existing entry (or GENESIS).
+INSERT IGNORE INTO audit_chain_state (chain_id, last_entry_hash)
+SELECT 1, COALESCE(
+    (SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1),
+    'GENESIS'
 );
 
 -- ----------------------------------------------------------------------------

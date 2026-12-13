@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const http = require("node:http");
 const jwt = require("jsonwebtoken");
 
+require("dotenv").config = () => ({ parsed: {} });
 process.env.JWT_SECRET = process.env.JWT_SECRET || "offline-test-jwt-secret-key-32-chars";
 process.env.DISABLE_RATE_LIMIT = "true";
 process.env.CARDANO_BLOCKFROST_URL = process.env.CARDANO_BLOCKFROST_URL || "https://cardano-preprod.example.invalid/api/v0";
@@ -10,6 +11,7 @@ process.env.DEMETER_API_KEY = process.env.DEMETER_API_KEY || "offline-mock-demet
 
 const { pool } = require("../src/config/db");
 const { computeCanonicalEventHash } = require("../src/utils/hashing");
+const { hasBlockchainTxStateColumn } = require("../src/services/verificationService");
 
 // Build an isolated in-memory state + SQL query router before loading server.js routes
 const state = {
@@ -17,7 +19,10 @@ const state = {
     nextProductId: 1,
     nextEventId: 1,
     nextBcId: 1,
+    hasTxStateColumn: false,
     users: [],
+    organizations: [],
+    organizationMembers: [],
     products: [],
     productEvents: [],
     blockchainRecords: []
@@ -28,10 +33,31 @@ function resetState() {
     state.nextProductId = 1;
     state.nextEventId = 1;
     state.nextBcId = 1;
+    state.hasTxStateColumn = false;
     state.users = [];
+    state.organizations = [];
+    state.organizationMembers = [];
     state.products = [];
     state.productEvents = [];
     state.blockchainRecords = [];
+}
+
+function assignUserToOrganization(userId, organizationId, name, memberRole) {
+    const user = state.users.find((row) => row.id === userId);
+    user.organization_id = organizationId;
+    user.organization = name;
+    state.organizations.push({
+        id: organizationId,
+        name,
+        status: "ACTIVE",
+        org_type: memberRole
+    });
+    state.organizationMembers.push({
+        user_id: userId,
+        organization_id: organizationId,
+        member_role: memberRole,
+        status: "ACTIVE"
+    });
 }
 
 function bcRank(status) {
@@ -62,6 +88,7 @@ async function mockQuery(sql, params = []) {
             password_hash,
             role,
             organization,
+            organization_id: null,
             wallet_address: null,
             created_at: new Date()
         };
@@ -79,9 +106,42 @@ async function mockQuery(sql, params = []) {
         return [found.slice(0, 1)];
     }
 
+    if (/FROM users u LEFT JOIN organizations o/i.test(clean)) {
+        const found = state.users.find((u) => u.id === Number(params[0]));
+        if (!found) return [[]];
+        const organization = state.organizations.find((o) => o.id === found.organization_id);
+        const membership = state.organizationMembers.find(
+            (m) => m.user_id === found.id && m.organization_id === found.organization_id
+        );
+        return [[{
+            id: found.id,
+            name: found.name,
+            email: found.email,
+            role: found.role,
+            organization: found.organization,
+            organization_id: found.organization_id,
+            organization_record_id: organization?.id || null,
+            organization_name: organization?.name || null,
+            organization_status: organization?.status || null,
+            org_type: organization?.org_type || null,
+            member_role: membership?.member_role || null,
+            membership_status: membership?.status || null
+        }]];
+    }
+
     // Products queries
     if (/^INSERT INTO products\b/i.test(clean)) {
-        const [batch_id, product_name, origin, description, quantity, unit, created_by] = params;
+        const [
+            batch_id,
+            product_name,
+            origin,
+            description,
+            quantity,
+            unit,
+            created_by,
+            organization_id,
+            current_custody_org_id
+        ] = params;
         if (state.products.some((p) => p.batch_id === batch_id)) {
             const err = new Error("Duplicate entry");
             err.code = "ER_DUP_ENTRY";
@@ -96,6 +156,8 @@ async function mockQuery(sql, params = []) {
             quantity,
             unit,
             created_by,
+            organization_id,
+            current_custody_org_id,
             created_at: new Date()
         };
         state.products.push(row);
@@ -121,7 +183,11 @@ async function mockQuery(sql, params = []) {
 
     if (/FROM products WHERE batch_id = \?/i.test(clean)) {
         const found = state.products.filter((p) => p.batch_id === params[0]);
-        return [found.slice(0, 1)];
+        return [found.slice(0, 1).map((product) => ({
+            ...product,
+            effective_custody_org_id:
+                product.current_custody_org_id ?? product.organization_id
+        }))];
     }
 
     if (/^SELECT COUNT\(\*\) AS totalProducts FROM products$/i.test(clean)) {
@@ -210,7 +276,14 @@ async function mockQuery(sql, params = []) {
         const ev = state.productEvents.find((e) => e.id === Number(params[0]));
         if (!ev) return [[]];
         const p = state.products.find((x) => x.id === ev.product_id);
-        return [[{ ...ev, batch_id: p.batch_id, product_name: p.product_name, origin: p.origin }]];
+        return [[{
+            ...ev,
+            batch_id: p.batch_id,
+            product_name: p.product_name,
+            origin: p.origin,
+            effective_custody_org_id:
+                p.current_custody_org_id ?? p.organization_id
+        }]];
     }
 
     if (/FROM product_events pe INNER JOIN products p ON pe\.product_id = p\.id ORDER BY/i.test(clean)) {
@@ -250,8 +323,29 @@ async function mockQuery(sql, params = []) {
         return [rows];
     }
 
+    if (/FROM INFORMATION_SCHEMA\.COLUMNS\b/i.test(clean) && /blockchain_records/i.test(clean) && /tx_state/i.test(clean)) {
+        return [state.hasTxStateColumn ? [{ 1: 1 }] : []];
+    }
+
+    if (/^UPDATE blockchain_records SET status = 'CONFIRMED'/i.test(clean)) {
+        const hasTxStateUpdate = /tx_state = 'CONFIRMED'/i.test(clean);
+        const [blockHash, blockHeight, slot, idOrTx] = params;
+        for (const r of state.blockchainRecords) {
+            if (/WHERE id = \?/i.test(clean) ? r.id === Number(idOrTx) : r.transaction_hash === idOrTx) {
+                r.status = "CONFIRMED";
+                if (hasTxStateUpdate) r.tx_state = "CONFIRMED";
+                r.block_hash = blockHash;
+                r.block_height = blockHeight;
+                r.slot = slot;
+            }
+        }
+        return [{ affectedRows: 1 }];
+    }
+
     if (/^INSERT INTO blockchain_records\b/i.test(clean)) {
-        const [product_id, event_id, data_hash, previous_hash, transaction_hash, signer_address, submitted_by] = params;
+        const hasTxStateInsert = /\btx_state\b/i.test(clean);
+        const [product_id, event_id, data_hash, previous_hash, transaction_hash, signer_address] = params;
+        const submitted_by = hasTxStateInsert ? params[7] : params[6];
         const row = {
             id: state.nextBcId++,
             product_id,
@@ -263,6 +357,7 @@ async function mockQuery(sql, params = []) {
             metadata_label: 4820,
             signer_address,
             status: "PENDING",
+            ...(hasTxStateInsert ? { tx_state: params[6] } : {}),
             block_hash: null,
             block_height: null,
             slot: null,
@@ -291,6 +386,18 @@ const { app } = require("../src/server");
 
 let server;
 let baseUrl;
+
+test("tx_state schema lookup propagates database errors", async () => {
+    const databaseError = new Error("offline database failure");
+    await assert.rejects(
+        () => hasBlockchainTxStateColumn({
+            async query() {
+                throw databaseError;
+            }
+        }),
+        (error) => error === databaseError
+    );
+});
 
 test.before(async () => {
     await new Promise((resolve) => {
@@ -322,12 +429,22 @@ test("Offline API: auth registration, duplicate rejection, login, JWT expiry/inv
             email: "producer@org1.test",
             password: "Password123!",
             organization: "Org One",
-            role: "PRODUCER"
+            role: "PRODUCER",
+            organization_id: 999,
+            organization_member_role: "ADMIN"
         })
     });
     assert.equal(reg.status, 201);
     const regBody = await reg.json();
     assert.ok(regBody.token);
+    assert.equal(regBody.user.organization_id, undefined);
+    assert.equal(regBody.user.organization_member_role, undefined);
+    assert.equal(regBody.user.password_hash, undefined);
+    const registrationClaims = jwt.verify(regBody.token, process.env.JWT_SECRET);
+    assert.equal(registrationClaims.role, "PRODUCER");
+    assert.equal(registrationClaims.organization, "Org One");
+    assert.equal(registrationClaims.organization_id, undefined);
+    assert.equal(registrationClaims.organization_member_role, undefined);
     assert.equal(reg.headers.get("x-powered-by"), null);
     assert.equal(reg.headers.get("x-content-type-options"), "nosniff");
     assert.equal(reg.headers.get("x-frame-options"), "DENY");
@@ -375,10 +492,187 @@ test("Offline API: auth registration, duplicate rejection, login, JWT expiry/inv
         body: JSON.stringify({ email: "producer@org1.test", password: "Password123!" })
     });
     assert.equal(goodLogin.status, 200);
+    const loginBody = await goodLogin.json();
+    assert.equal(loginBody.user.email, "producer@org1.test");
+    assert.equal(loginBody.user.role, "PRODUCER");
+    assert.equal(loginBody.user.password_hash, undefined);
+    const loginClaims = jwt.verify(loginBody.token, process.env.JWT_SECRET);
+    assert.equal(loginClaims.organization, "Org One");
+    assert.equal(loginClaims.organization_id, undefined);
 
     // Invalid and expired JWT -> 401
     const invalidJwtRes = await fetch(`${baseUrl}/api/auth/me`, {
         headers: { Authorization: "Bearer invalid.jwt.token" }
+    });
+
+    test("Offline API: login issues organization claims only for current active membership", async () => {
+        resetState();
+
+        async function register(email, organizationName) {
+            const response = await fetch(`${baseUrl}/api/auth/register`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    name: email.split("@")[0],
+                    email,
+                    password: "Password123!",
+                    organization: organizationName,
+                    role: "PRODUCER"
+                })
+            });
+            assert.equal(response.status, 201);
+            return response.json();
+        }
+
+        const activeRegistration = await register("active@org.test", "Active Organization");
+        const activeUser = state.users.find((u) => u.email === "active@org.test");
+        activeUser.organization_id = 101;
+        state.organizations.push({
+            id: 101,
+            name: "Active Organization",
+            status: "ACTIVE",
+            org_type: "PRODUCER"
+        });
+        state.organizationMembers.push({
+            user_id: activeUser.id,
+            organization_id: 101,
+            member_role: "ORG_ADMIN",
+            status: "ACTIVE"
+        });
+
+        const activeLogin = await fetch(`${baseUrl}/api/auth/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: "active@org.test", password: "Password123!" })
+        });
+        assert.equal(activeLogin.status, 200);
+        const activeBody = await activeLogin.json();
+        const activeClaims = jwt.verify(activeBody.token, process.env.JWT_SECRET);
+        assert.equal(activeBody.user.organization_id, 101);
+        assert.equal(activeBody.user.organization_member_role, "ORG_ADMIN");
+        assert.equal(activeClaims.organization_id, 101);
+        assert.equal(activeClaims.organization_member_role, "ORG_ADMIN");
+        assert.equal(activeBody.user.password_hash, undefined);
+        assert.equal(activeRegistration.user.organization_id, undefined);
+
+        const noOrgRegistration = await register("no-org@org.test", "Legacy Organization");
+        const noOrgLogin = await fetch(`${baseUrl}/api/auth/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: "no-org@org.test", password: "Password123!" })
+        });
+        const noOrgBody = await noOrgLogin.json();
+        const noOrgClaims = jwt.verify(noOrgBody.token, process.env.JWT_SECRET);
+        assert.equal(noOrgRegistration.user.organization_id, undefined);
+        assert.equal(noOrgBody.user.organization_id, undefined);
+        assert.equal(noOrgClaims.organization_id, undefined);
+
+        const inactiveRegistration = await register("inactive@org.test", "Inactive Organization");
+        const inactiveUser = state.users.find((u) => u.email === "inactive@org.test");
+        inactiveUser.organization_id = 102;
+        state.organizations.push({
+            id: 102,
+            name: "Inactive Organization",
+            status: "ACTIVE",
+            org_type: "PRODUCER"
+        });
+        state.organizationMembers.push({
+            user_id: inactiveUser.id,
+            organization_id: 102,
+            member_role: "PRODUCER",
+            status: "INACTIVE"
+        });
+
+        const inactiveLogin = await fetch(`${baseUrl}/api/auth/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: "inactive@org.test", password: "Password123!" })
+        });
+        const inactiveBody = await inactiveLogin.json();
+        const inactiveClaims = jwt.verify(inactiveBody.token, process.env.JWT_SECRET);
+        assert.equal(inactiveBody.user.organization_id, undefined);
+        assert.equal(inactiveClaims.organization_id, undefined);
+
+        const suspendedRegistration = await register("suspended@org.test", "Suspended Organization");
+        const suspendedUser = state.users.find((u) => u.email === "suspended@org.test");
+        suspendedUser.organization_id = 103;
+        state.organizations.push({
+            id: 103,
+            name: "Suspended Organization",
+            status: "SUSPENDED",
+            org_type: "PRODUCER"
+        });
+        state.organizationMembers.push({
+            user_id: suspendedUser.id,
+            organization_id: 103,
+            member_role: "PRODUCER",
+            status: "ACTIVE"
+        });
+
+        const suspendedLogin = await fetch(`${baseUrl}/api/auth/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: "suspended@org.test", password: "Password123!" })
+        });
+        const suspendedBody = await suspendedLogin.json();
+        const suspendedClaims = jwt.verify(suspendedBody.token, process.env.JWT_SECRET);
+        assert.equal(suspendedRegistration.user.organization_id, undefined);
+        assert.equal(suspendedBody.user.organization_id, undefined);
+        assert.equal(suspendedClaims.organization_id, undefined);
+    });
+
+    test("Offline API: role authorization uses current database role, not the issued JWT role", async () => {
+        resetState();
+
+        async function register(email, role) {
+            const response = await fetch(`${baseUrl}/api/auth/register`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    name: "Role Test",
+                    email,
+                    password: "Password123!",
+                    organization: "Role Test Org",
+                    role
+                })
+            });
+            assert.equal(response.status, 201);
+            return response.json();
+        }
+
+        const demoted = await register("demoted@role.test", "PRODUCER");
+        state.users.find((u) => u.email === "demoted@role.test").role = "RETAILER";
+        const denied = await fetch(`${baseUrl}/api/products`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${demoted.token}`
+            },
+            body: JSON.stringify({
+                batch_id: "ROLE-DENIED",
+                product_name: "Test Product",
+                origin: "Test"
+            })
+        });
+        assert.equal(denied.status, 403);
+
+        const promoted = await register("promoted@role.test", "RETAILER");
+        const promotedUser = state.users.find((u) => u.email === "promoted@role.test");
+        assignUserToOrganization(promotedUser.id, 201, "Promoted Organization", "PRODUCER");
+        promotedUser.role = "PRODUCER";
+        const allowed = await fetch(`${baseUrl}/api/products`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${promoted.token}`
+            },
+            body: JSON.stringify({
+                batch_id: "ROLE-ALLOWED",
+                product_name: "Test Product",
+                origin: "Test"
+            })
+        });
+        assert.equal(allowed.status, 201);
     });
     assert.equal(invalidJwtRes.status, 401);
 
@@ -430,6 +724,11 @@ test("Offline API: product registration, event hash chaining, org-spoof block, a
         })
     }).then((r) => r.json());
 
+    const producer = state.users.find((user) => user.email === "alice@orga.test");
+    const processor = state.users.find((user) => user.email === "bob@orgb.test");
+    assignUserToOrganization(producer.id, 101, "Org A Producers", "PRODUCER");
+    assignUserToOrganization(processor.id, 102, "Org B Processing", "PROCESSOR");
+
     // PROCESSOR cannot create a product batch (403)
     const procCreateProd = await fetch(`${baseUrl}/api/products`, {
         method: "POST",
@@ -462,6 +761,7 @@ test("Offline API: product registration, event hash chaining, org-spoof block, a
         })
     });
     assert.equal(createProd.status, 201);
+    assert.equal(state.products[0].organization_id, 101);
 
     // Duplicate batch ID -> 409
     const dupProd = await fetch(`${baseUrl}/api/products`, {
@@ -509,8 +809,8 @@ test("Offline API: product registration, event hash chaining, org-spoof block, a
     });
     assert.equal(wrongRoleStage.status, 403);
 
-    // PROCESSOR records valid event -> 201 with previous_hash = event[0].event_hash
-    const addEvt = await fetch(`${baseUrl}/api/products/CT-900/events`, {
+    // A valid PROCESSOR cannot append an event to a product owned by Org A.
+    const crossOrgEvent = await fetch(`${baseUrl}/api/products/CT-900/events`, {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
@@ -523,9 +823,54 @@ test("Offline API: product registration, event hash chaining, org-spoof block, a
             notes: "Graded and packed"
         })
     });
+    assert.equal(crossOrgEvent.status, 403);
+    assert.equal(state.productEvents.length, 1);
+
+    // The owning producer can still append an allowed event to its product.
+    const addEvt = await fetch(`${baseUrl}/api/products/CT-900/events`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${prodReg.token}`
+        },
+        body: JSON.stringify({
+            event_type: "PRODUCT_INSPECTED",
+            location: "Matale",
+            organization: "Org A Producers",
+            notes: "Batch inspection completed"
+        })
+    });
     assert.equal(addEvt.status, 201);
     const addEvtBody = await addEvt.json();
     assert.equal(addEvtBody.previousHash, state.productEvents[0].event_hash);
+
+    const crossOrgPrepare = await fetch(`${baseUrl}/api/blockchain/prepare`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${procReg.token}`
+        },
+        body: JSON.stringify({
+            eventId: state.productEvents[0].id,
+            walletAddress: "addr_test1qz3hpe2sprufu39va9u0j7ncmlp79rrslhweevv6n9kqe0h2y3zyefsdzr8m5uth3pmg7dyqln9u7s8npvzz89jwkf0se0l2wh"
+        })
+    });
+    assert.equal(crossOrgPrepare.status, 403);
+
+    const crossOrgSubmit = await fetch(`${baseUrl}/api/blockchain/submit`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${procReg.token}`
+        },
+        body: JSON.stringify({
+            eventId: state.productEvents[0].id,
+            unsignedTxCbor: "offline-cbor",
+            witnessSetHex: "offline-witness"
+        })
+    });
+    assert.equal(crossOrgSubmit.status, 403);
+    assert.equal(state.blockchainRecords.length, 0);
 
     // Verify public endpoint before tampering -> Not Yet Anchored, chain intact
     const verifyClean = await fetch(`${baseUrl}/api/verify/CT-900`).then((r) => r.json());
@@ -544,7 +889,7 @@ test("Offline API: product registration, event hash chaining, org-spoof block, a
         method: "POST",
         headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${procReg.token}`
+            Authorization: `Bearer ${prodReg.token}`
         },
         body: JSON.stringify({
             eventId: state.productEvents[1].id,
@@ -558,6 +903,128 @@ test("Offline API: product registration, event hash chaining, org-spoof block, a
     const verifyTampered = await fetch(`${baseUrl}/api/verify/CT-900`).then((r) => r.json());
     assert.equal(verifyTampered.summary.overallStatus, "Verification Failed");
     assert.equal(verifyTampered.summary.chainIntegrityValid, false);
+});
+
+test("Offline API: organization members cannot mutate or anchor legacy products without an organization", async () => {
+    resetState();
+
+    const registration = await fetch(`${baseUrl}/api/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            name: "Legacy Product Member",
+            email: "legacy-member@org.test",
+            password: "Password123!",
+            organization: "Active Member Organization",
+            role: "PRODUCER"
+        })
+    });
+    assert.equal(registration.status, 201);
+    const registered = await registration.json();
+    const user = state.users.find((row) => row.email === "legacy-member@org.test");
+    assignUserToOrganization(user.id, 301, "Active Member Organization", "PRODUCER");
+
+    const legacyProduct = {
+        id: state.nextProductId++,
+        batch_id: "LEGACY-NULL-ORG",
+        product_name: "Legacy Product",
+        origin: "Test Origin",
+        created_by: user.id,
+        organization_id: null,
+        created_at: new Date()
+    };
+    state.products.push(legacyProduct);
+    const legacyEvent = {
+        id: state.nextEventId++,
+        product_id: legacyProduct.id,
+        event_type: "PRODUCT_CREATED",
+        organization: "Legacy Organization",
+        event_hash: "a".repeat(64),
+        previous_hash: "GENESIS",
+        created_at: new Date()
+    };
+    state.productEvents.push(legacyEvent);
+
+    const eventResponse = await fetch(`${baseUrl}/api/products/${legacyProduct.batch_id}/events`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${registered.token}`
+        },
+        body: JSON.stringify({
+            event_type: "PRODUCT_INSPECTED",
+            location: "Test Location",
+            organization: "Active Member Organization"
+        })
+    });
+    assert.equal(eventResponse.status, 403);
+    assert.equal(state.productEvents.length, 1);
+
+    const prepareResponse = await fetch(`${baseUrl}/api/blockchain/prepare`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${registered.token}`
+        },
+        body: JSON.stringify({
+            eventId: legacyEvent.id,
+            walletAddress: "unused-by-denied-request"
+        })
+    });
+    assert.equal(prepareResponse.status, 403);
+
+    const submitResponse = await fetch(`${baseUrl}/api/blockchain/submit`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${registered.token}`
+        },
+        body: JSON.stringify({
+            eventId: legacyEvent.id,
+            unsignedTxCbor: "unused-by-denied-request",
+            witnessSetHex: "unused-by-denied-request"
+        })
+    });
+    assert.equal(submitResponse.status, 403);
+    assert.equal(state.blockchainRecords.length, 0);
+});
+
+test("Offline API: product registration ignores client organization_id", async () => {
+    resetState();
+
+    const registration = await fetch(`${baseUrl}/api/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            name: "Organization Producer",
+            email: "context-producer@org.test",
+            password: "Password123!",
+            organization: "Validated Producer Organization",
+            role: "PRODUCER"
+        })
+    });
+    assert.equal(registration.status, 201);
+    const registered = await registration.json();
+    const user = state.users.find((row) => row.email === "context-producer@org.test");
+    assignUserToOrganization(user.id, 302, "Validated Producer Organization", "PRODUCER");
+
+    const response = await fetch(`${baseUrl}/api/products`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${registered.token}`
+        },
+        body: JSON.stringify({
+            batch_id: "CTX-ORG-001",
+            product_name: "Context-bound Product",
+            origin: "Test Origin",
+            organization_id: 999
+        })
+    });
+    assert.equal(response.status, 201);
+    assert.equal(state.products.length, 1);
+    assert.equal(state.products[0].organization_id, 302);
+    assert.notEqual(state.products[0].organization_id, 999);
 });
 
 test("Offline API: dashboard stats and getAllProducts accurately prioritize CONFIRMED over prior FAILED retry", async () => {
@@ -792,6 +1259,64 @@ test("Offline API: dashboard verifiedBatches and transaction counts across parti
         assert.equal(stats.failedEvents, 0);
         assert.equal(stats.confirmedTransactions, 2);
         assert.equal(stats.pendingTransactions, 2);
+    } finally {
+        global.fetch = origFetch;
+    }
+});
+
+test("Offline API: blockchain tx confirmation updates tx_state when Phase 3 column exists and stays compatible without it", async () => {
+    const origFetch = global.fetch;
+    const txHash = "9".repeat(64);
+    global.fetch = async (url, opts) => {
+        const u = String(url);
+        if (u.includes("cardano-preprod.example.invalid/api/v0/txs/") && u.endsWith("/metadata")) {
+            return new Response(JSON.stringify([{ label: "4820", json_metadata: { app: "TrustTrace" } }]), {
+                status: 200,
+                headers: { "Content-Type": "application/json" }
+            });
+        }
+        if (u.includes("cardano-preprod.example.invalid/api/v0/txs/")) {
+            return new Response(
+                JSON.stringify({ block: "blk_abc", block_height: 5518000, slot: 141330000, block_time: 1765500000 }),
+                { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+        }
+        return origFetch(url, opts);
+    };
+
+    try {
+        // 1. Pre-Phase-3 schema (tx_state absent)
+        resetState();
+        state.hasTxStateColumn = false;
+        state.blockchainRecords.push({
+            id: 1,
+            product_id: 1,
+            event_id: 1,
+            transaction_hash: txHash,
+            status: "PENDING"
+        });
+
+        const preRes = await origFetch(`${baseUrl}/api/blockchain/tx/${txHash}/status`).then((r) => r.json());
+        assert.equal(preRes.status, "CONFIRMED");
+        assert.equal(state.blockchainRecords[0].status, "CONFIRMED");
+        assert.equal(state.blockchainRecords[0].tx_state, undefined);
+
+        // 2. Post-Phase-3 schema (tx_state present)
+        resetState();
+        state.hasTxStateColumn = true;
+        state.blockchainRecords.push({
+            id: 2,
+            product_id: 1,
+            event_id: 1,
+            transaction_hash: txHash,
+            status: "PENDING",
+            tx_state: "PENDING_CONFIRMATION"
+        });
+
+        const postRes = await origFetch(`${baseUrl}/api/blockchain/tx/${txHash}/status`).then((r) => r.json());
+        assert.equal(postRes.status, "CONFIRMED");
+        assert.equal(state.blockchainRecords[0].status, "CONFIRMED");
+        assert.equal(state.blockchainRecords[0].tx_state, "CONFIRMED");
     } finally {
         global.fetch = origFetch;
     }

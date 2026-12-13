@@ -5,6 +5,7 @@ const {
 } = require("../utils/hashing");
 const { getTxExplorerUrl } = require("../services/cardanoService");
 const { syncPendingBlockchainRecord } = require("../services/verificationService");
+const { canAccessOrganization } = require("../middleware/organization");
 
 const ROLE_ALLOWED_EVENT_TYPES = {
     ADMIN: ALLOWED_EVENT_TYPES,
@@ -29,20 +30,20 @@ exports.addProductEvent = async (req, res) => {
         const cleanType = String(event_type || "").trim().toUpperCase();
         const cleanLocation = String(location || "").trim();
         const requestedOrg = organization !== undefined && organization !== null? String(organization).trim(): "";
-        const authOrg = String(req.user?.organization || "").trim();
+        const organizationContext = req.organizationContext;
+        const isPlatformAdmin = Boolean(organizationContext?.isPlatformAdmin);
+        const authOrg = String(organizationContext?.organizationName || "").trim();
         const userRole = req.user?.role || "";
 
-        // Non-ADMIN users must have an organization assigned to their account
-        if (userRole !== "ADMIN" && !authOrg) {
+        if (!organizationContext || (!isPlatformAdmin && !organizationContext.canUseOrganizationContext)) {
             return res.status(403).json({
                 success: false,
-                message: "Your account is not assigned to an organization."
+                message: "Active organization membership is required."
             });
         }
 
-        // Prevent non-ADMIN participants from spoofing another organization's name
         if (
-            userRole !== "ADMIN" &&
+            !isPlatformAdmin &&
             requestedOrg &&
             requestedOrg.toLowerCase() !== authOrg.toLowerCase()
         ) {
@@ -52,7 +53,7 @@ exports.addProductEvent = async (req, res) => {
             });
         }
 
-        const cleanOrg = userRole === "ADMIN"
+        const cleanOrg = isPlatformAdmin
             ? (requestedOrg || authOrg)
             : authOrg;
 
@@ -83,7 +84,12 @@ exports.addProductEvent = async (req, res) => {
 
         // Lock product row to serialize concurrent event insertions on the same batch hash chain
         const [products] = await connection.query(
-            "SELECT id, batch_id FROM products WHERE batch_id = ? LIMIT 1 FOR UPDATE",
+            `SELECT id, batch_id,
+                    COALESCE(current_custody_org_id, organization_id) AS effective_custody_org_id
+             FROM products
+             WHERE batch_id = ?
+             LIMIT 1
+             FOR UPDATE`,
             [batchId]
         );
 
@@ -92,6 +98,14 @@ exports.addProductEvent = async (req, res) => {
             return res.status(404).json({
                 success: false,
                 message: "Product not found"
+            });
+        }
+
+        if (!canAccessOrganization(organizationContext, products[0].effective_custody_org_id)) {
+            await connection.rollback();
+            return res.status(403).json({
+                success: false,
+                message: "You cannot record events for a product held by another organization."
             });
         }
 

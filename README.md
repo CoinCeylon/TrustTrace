@@ -186,14 +186,15 @@ TrustTrace uses **Cardano Preprod** as an independent integrity verification lay
 
 ## 10. Installation and Setup
 
-Prerequisites
+1. Prerequisites
     Install the following software before running the application:
     Node.js and npm
     Git
     Visual Studio Code (recommended)
     Google Chrome or another supported browser
-    A TiDB Cloud account
     Eternl Wallet browser extension
+
+2. check all Prerequisites are there
 
 3. Clone the Repository
 
@@ -205,56 +206,22 @@ Navigate into the project:
 
 cd TrustTrace
 
+Open backend folder and create .env fille with in backend folder. copy past the content in .envexample to your new .env . Then provide your TiDB username, password. 
+
+
 4. Configure TiDB Cloud
 
-TrustTrace uses TiDB Cloud as its database.
-
-Step 1 – Open TiDB Cloud
-
-Visit:
-
-https://tidbcloud.com/
-
-Sign in to your TiDB Cloud account.
-
-Open the TiDB instance used by TrustTrace.
-
-Select Connect.
-
-Choose the appropriate public connection method.
-
-Obtain the database hostname, port, username, and password.
-
-Step 2 – Configure the backend environment
-
-Navigate to the backend directory:
-
-cd backend
-
-Create a .env file if one does not already exist.
-
-Configure the database settings using the values provided by TiDB Cloud:
-
-DB_HOST=your_tidb_host
+In backend .env file(which you created earlier) , edit values i given below.
+DB_HOST=gateway01.ap-southeast-1.prod.aws.tidbcloud.com
 DB_PORT=4000
-DB_USER=your_tidb_username
-DB_PASSWORD=your_tidb_password
+DB_USER=PS2SC76SYNR TNBV.root
+DB_PASSWORD=3wtNDaGxuHFneK7U
 DB_NAME=trusttrace
 DB_SSL_ENABLED=true
 
-Important:
-
-Replace the example values with your actual TiDB Cloud connection details.
-
-Use the exact username provided by TiDB Cloud. Some instance types require a username containing an instance prefix.
-
-Follow the TLS/SSL configuration required by your TiDB instance and the backend implementation.
-
-Never upload your actual .env file or database credentials to GitHub.
 
 5. Install and Run the Backend
 
-Open backend folder and create .env fille with in backend folder. copy past the content in .envexample to your new .env . Then provide your TiDB username, password. 
 
 Open a terminal in the backend directory:
 
@@ -391,6 +358,8 @@ Connect Eternl Wallet.
 Confirm that the wallet is on Cardano Preprod.
 
 Test the available product and supply-chain features.
+
+
 ## 11. Environment Configuration
 
 Copy the example files and never commit `.env` files, `.pem` certificates, or secrets:

@@ -447,8 +447,14 @@ npm run build
 
 ## 14. Demo Video
 
-- **Demo Video Link:** *(Pending upload — link to the 2–4 minute UniHack 2026 walkthrough video will be added here once recorded.)*
-- **Presenter Script:** [docs/demo_script.md](docs/demo_script.md)
+the demo video is in 
+    TrustTrace/
+    └── docs/
+        ├── demo_script.md
+        └── trusttrace-demo.mp4
+        
+- **Demo Video Link:** *https://github.com/CoinCeylon/TrustTrace/blob/main/docs/trusttrace-demo.mp4*
+
 
 ---
 

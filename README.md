@@ -186,41 +186,211 @@ TrustTrace uses **Cardano Preprod** as an independent integrity verification lay
 
 ## 10. Installation and Setup
 
-### Prerequisites
-- **Node.js 20+** (tested on Node 24)
-- **TiDB Cloud Starter** database (`trusttrace`) and CA certificate (`backend/certs/tidb-ca.pem` or base64 via `DB_SSL_CA_BASE64`)
-- **Demeter** Cardano Preprod Blockfrost API key
-- **Eternl** browser extension switched to **Cardano Preprod** and funded with Preprod tADA from the [Cardano Testnet Faucet](https://docs.cardano.org/cardano-testnets/tools/faucet/)
+Prerequisites
+    Install the following software before running the application:
+    Node.js and npm
+    Git
+    Visual Studio Code (recommended)
+    Google Chrome or another supported browser
+    A TiDB Cloud account
+    Eternl Wallet browser extension
 
-### Backend Setup
+3. Clone the Repository
 
-```bash
+Open Command Prompt or a terminal and run:
+
+git clone https://github.com/CoinCeylon/TrustTrace.git
+
+Navigate into the project:
+
+cd TrustTrace
+
+4. Configure TiDB Cloud
+
+TrustTrace uses TiDB Cloud as its database.
+
+Step 1 – Open TiDB Cloud
+
+Visit:
+
+https://tidbcloud.com/
+
+Sign in to your TiDB Cloud account.
+
+Open the TiDB instance used by TrustTrace.
+
+Select Connect.
+
+Choose the appropriate public connection method.
+
+Obtain the database hostname, port, username, and password.
+
+Step 2 – Configure the backend environment
+
+Navigate to the backend directory:
+
 cd backend
+
+Create a .env file if one does not already exist.
+
+Configure the database settings using the values provided by TiDB Cloud:
+
+DB_HOST=your_tidb_host
+DB_PORT=4000
+DB_USER=your_tidb_username
+DB_PASSWORD=your_tidb_password
+DB_NAME=trusttrace
+DB_SSL_ENABLED=true
+
+Important:
+
+Replace the example values with your actual TiDB Cloud connection details.
+
+Use the exact username provided by TiDB Cloud. Some instance types require a username containing an instance prefix.
+
+Follow the TLS/SSL configuration required by your TiDB instance and the backend implementation.
+
+Never upload your actual .env file or database credentials to GitHub.
+
+5. Install and Run the Backend
+
+Open backend folder and create .env fille with in backend folder. copy past the content in .envexample to your new .env . Then provide your TiDB username, password. 
+
+Open a terminal in the backend directory:
+
+cd backend
+
+Install the dependencies:
+
 npm install
-cp .env.example .env
-```
 
-Edit `backend/.env` with your TiDB, JWT, and Demeter settings (see Section 11), then start the server:
+Start the backend development server:
 
-```bash
-npm start
-```
-
-During startup, `runMigrations()` applies non-destructive schema checks (`CREATE TABLE IF NOT EXISTS` and additive columns/indexes). When starting against an **empty** `users` table, `DEMO_ADMIN_PASSWORD` must be explicitly configured in `backend/.env` (at least 8 characters); when `users` already contains accounts, normal startup proceeds without requiring `DEMO_ADMIN_PASSWORD`.
-
-### Frontend Setup
-
-```bash
-cd frontend
-npm install
-cp .env.example .env
 npm run dev
-```
 
-Open `http://localhost:5173`. See [frontend/README.md](frontend/README.md) for frontend build and deployment details.
+If the configuration is correct, the terminal should display messages similar to:
 
----
+Connected to TiDB successfully!
+Current database: trusttrace
+TrustTrace API running on port 5000
 
+The backend API runs on:
+
+http://localhost:5000
+
+Keep this terminal running while using the application.
+
+6. Install and Run the Frontend
+
+Open a second terminal window.
+
+Navigate to the frontend directory:
+
+cd TrustTrace/frontend
+
+If you are already inside the project root, use:
+
+cd frontend
+
+Install the frontend dependencies:
+
+npm install
+
+Start the frontend development server:
+
+npm run dev
+
+Vite will display a local URL, usually:
+
+http://localhost:5173
+
+Open the displayed URL in your browser to access TrustTrace.
+
+Keep both backend and frontend terminals running.
+
+7. Install Eternl Wallet
+
+TrustTrace uses the Eternl browser wallet through the CIP-30 interface to interact with Cardano Preprod.
+
+Step 1 – Install the extension
+
+Visit the official Eternl website:
+
+https://eternl.io/
+
+Follow the instructions to install the browser extension.
+
+Pin the Eternl extension to your browser toolbar.
+
+Create a new test wallet or restore an existing wallet.
+
+Security reminder: Never share your recovery phrase, private keys, or wallet credentials. Use a test wallet for demonstrations.
+
+Step 2 – Select Cardano Preprod
+
+Open the Eternl browser extension.
+
+Locate the network selection option.
+
+Select Cardano Preprod.
+
+Wait for the wallet to connect to the selected network.
+
+Make sure you are using Preprod rather than Cardano Mainnet.
+
+Step 3 – Connect Eternl to TrustTrace
+
+Open the TrustTrace application in your browser.
+
+Refresh the application after installing the wallet extension.
+
+Navigate to the Eternl Wallet section.
+
+Click Connect Eternl.
+
+Approve the connection request displayed by Eternl.
+
+Step 4 – Verify the connection
+
+After connecting, check that the application displays the available wallet information.
+
+Verify:
+
+Wallet connection status.
+
+Connected wallet address.
+
+Selected network: Cardano Preprod.
+
+The wallet is ready for the application's supported blockchain operations once the connection is successful.
+
+8. Running the Complete Application
+
+You need two separate terminal windows.
+
+Terminal 1 – Backend
+
+cd TrustTrace/backend
+npm install
+npm run dev
+
+Terminal 2 – Frontend
+
+cd TrustTrace/frontend
+npm install
+npm run dev
+
+Then:
+
+Open the frontend URL in your browser.
+
+Log in using the appropriate application credentials.
+
+Connect Eternl Wallet.
+
+Confirm that the wallet is on Cardano Preprod.
+
+Test the available product and supply-chain features.
 ## 11. Environment Configuration
 
 Copy the example files and never commit `.env` files, `.pem` certificates, or secrets:

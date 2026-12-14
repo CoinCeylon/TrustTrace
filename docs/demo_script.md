@@ -1,5 +1,5 @@
-# TrustTrace — 2–4 Minute UniHack 2026 Video Demo Script
 
+<<<<<<< HEAD
 **Project:** TrustTrace · **Team:** Rovexa · **Track:** Business & Digital Services · **Target Length:** ~3 minutes 15 seconds
 
 ---
@@ -73,3 +73,5 @@
 **Project:** TrustTrace  
 **Team:** Rovexa  
 **Competition:** UniHack 2026
+=======
+

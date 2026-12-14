@@ -63,3 +63,13 @@
 > Because full payloads live efficiently in TiDB while only compact SHA-256 commitments anchor into Cardano metadata, per-batch on-chain costs remain low and predictable.
 >
 > Thank you — that's TrustTrace by Team Rovexa."
+
+---
+
+## Demo Video
+
+**Recorded Demo:** [Watch the TrustTrace Demo](./trusttrace-demo.mp4)
+
+**Project:** TrustTrace  
+**Team:** Rovexa  
+**Competition:** UniHack 2026
